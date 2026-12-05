@@ -19,7 +19,7 @@
 
 Messaging and webhook connectors by **Dpro**. Agent Connect is a standalone TypeScript library for persistent Node.js applications. It does not require Next.js, React, Fastify, a database, or a particular AI framework. Telegram and Discord retain native Node.js transports; additional adapters use an optional isolated Python runtime.
 
-Package name: `agent-connect-dpro`. Version 0.3.1 includes social publishing adapters and an embeddable studio alongside all 33 integrations in the channel catalog. Registry installation and local-provider receive/send/shutdown tests have passed. Live-account validation remains pending.
+Package name: `agent-connect-dpro`. Version 0.4.0 adds voice notes (receive and reply) and includes social publishing adapters and an embeddable studio alongside all 33 integrations in the channel catalog. Registry installation and local-provider receive/send/shutdown tests have passed. Live-account validation remains pending.
 
 See the [usage and integration guide](docs/USAGE.md).
 See the complete [channel catalog and Python runtime setup](docs/CHANNELS.md).
@@ -99,10 +99,12 @@ Enable Message Content Intent in Discord Developer Portal and invite the bot wit
 | `connect()` | Start the provider transport; concurrent calls share startup |
 | `disconnect()` | Stop the transport and reject messages from the previous connection |
 | `send(conversationId, text)` | Send plain text and return `{id, conversationId}` after provider acknowledgement |
+| `canSendVoice()` | Whether this channel can send a voice note now (Telegram; Python channels whose adapter has its own voice send, such as WhatsApp) |
+| `sendVoice(conversationId, voice)` | Send `{data, type, seconds?}` as a voice note: OGG/Opus (`audio/ogg`), MP3 (`audio/mpeg`) or M4A (`audio/mp4`), at most 6 MB |
 
-`hooks.receive(message)` receives `channel`, `id`, `conversationId`, `senderId`, `senderName`, `text`, `timestamp`, and optional `guildId`. `hooks.onError(operation, error)` reports connect, receive or send failures. The host owns sender authorization, persistence, deduplication and agent execution. The core does not authorize users automatically.
+`hooks.receive(message)` receives `channel`, `id`, `conversationId`, `senderId`, `senderName`, `text`, `timestamp`, and optional `guildId` and `audio`. A voice note (Telegram voice or audio message; a Python channel's cached voice file) arrives as `audio: {data, type, seconds?}` (a Buffer of at most 6 MB) with `text` set to its caption or empty; writing it out is the host's job. `hooks.onError(operation, error)` reports connect, receive or send failures. The host owns sender authorization, persistence, deduplication and agent execution. The core does not authorize users automatically.
 
-`ChannelTransport` is the extension contract: implement `start(receive, state)`, `stop()`, and `send(conversationId, text)` to add a provider. Provider-specific imports are also available at `agent-connect-dpro/telegram` and `agent-connect-dpro/discord`.
+`ChannelTransport` is the extension contract: implement `start(receive, state)`, `stop()`, and `send(conversationId, text)` to add a provider, and optionally `canSendVoice()` and `sendVoice(conversationId, voice)`. Provider-specific imports are also available at `agent-connect-dpro/telegram` and `agent-connect-dpro/discord`.
 
 Text limits are 4096 characters for Telegram and 2000 for Discord. The core rejects oversized messages instead of truncating them. It does not retry sends automatically: a provider can accept a message before the network fails, making a retry potentially duplicate delivery. Attachments, rich keyboards, slash command registration and durable queues are outside this release.
 

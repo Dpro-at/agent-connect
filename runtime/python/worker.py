@@ -55,6 +55,51 @@ def build_adapter(channel, settings):
         return module.RelayAdapter(config, descriptor, transport)
     return getattr(module, entry['factory'])(config)
 
+MAX_VOICE_BYTES = 6 * 1024 * 1024
+VOICE_SUFFIX = {'audio/ogg': '.ogg', 'audio/mpeg': '.mp3', 'audio/mp4': '.m4a'}
+
+def sends_voice(adapter):
+    """True only when the adapter has its own native voice send (the base one posts a failure notice)."""
+    from gateway.platforms.base import BasePlatformAdapter
+    own = getattr(type(adapter), 'send_voice', None)
+    return own is not None and own is not BasePlatformAdapter.send_voice
+
+def audio_cache_roots():
+    """The adapter's own audio cache (inside its private state folder); nothing else is ever read."""
+    try:
+        from gateway.platforms.base import get_audio_cache_dir
+        return [os.path.realpath(str(get_audio_cache_dir()))]
+    except Exception:
+        return []
+
+def voice_attachment(event, roots=None):
+    """The cached file of an incoming voice note or audio message, with its MIME type, or (None, None).
+    A path from the provider is used only when it resolves inside the adapter's audio cache."""
+    kind = getattr(getattr(event, 'message_type', None), 'value', None)
+    if kind not in ('voice', 'audio'):
+        return None, None
+    roots = audio_cache_roots() if roots is None else [os.path.realpath(r) for r in roots]
+    urls = list(getattr(event, 'media_urls', []) or [])
+    types = list(getattr(event, 'media_types', []) or [])
+    for index, url in enumerate(urls):
+        if not isinstance(url, str) or not os.path.isabs(url) or os.path.islink(url):
+            continue
+        real = os.path.realpath(url)
+        if not any(real.startswith(root + os.sep) for root in roots):
+            continue
+        if os.path.isfile(real) and 0 < os.path.getsize(real) <= MAX_VOICE_BYTES:
+            mime = types[index] if index < len(types) and isinstance(types[index], str) else 'audio/ogg'
+            return real, mime
+    return None, None
+    urls = list(getattr(event, 'media_urls', []) or [])
+    types = list(getattr(event, 'media_types', []) or [])
+    for index, url in enumerate(urls):
+        if isinstance(url, str) and os.path.isabs(url) and os.path.isfile(url) and not os.path.islink(url) \
+                and os.path.getsize(url) <= MAX_VOICE_BYTES:
+            mime = types[index] if index < len(types) and isinstance(types[index], str) else 'audio/ogg'
+            return url, mime
+    return None, None
+
 async def main():
     adapter = None
     channel = None
@@ -95,6 +140,7 @@ async def main():
             'text': str(event.text or ''), 'timestamp': timestamp,
             'threadId': getattr(source, 'thread_id', None),
             'mediaUrls': list(getattr(event, 'media_urls', []) or []),
+            **dict(zip(('audioPath', 'audioType'), voice_attachment(event))),
         }})
         try:
             await asyncio.wait_for(future, timeout=300)
@@ -128,11 +174,25 @@ async def main():
                 tasks.add(monitor)
                 monitor.add_done_callback(tasks.discard)
                 emit({'event': 'state', 'state': 'connected'})
-                emit({'id': request_id, 'result': {'connected': True}})
+                emit({'id': request_id, 'result': {'connected': True, 'voice': sends_voice(adapter)}})
             elif operation == 'send':
                 if not adapter or not adapter.is_connected:
                     raise RuntimeError('not-connected')
                 result = await adapter.send(request['conversationId'], request['text'])
+                if not result.success or not result.message_id:
+                    raise RuntimeError('provider-send-failed')
+                emit({'id': request_id, 'result': {'id': str(result.message_id),
+                                                  'conversationId': request['conversationId'],
+                                                  'acknowledgement': 'adapter'}})
+            elif operation == 'send_voice':
+                if not adapter or not adapter.is_connected:
+                    raise RuntimeError('not-connected')
+                if not sends_voice(adapter):
+                    raise RuntimeError('voice-unsupported')
+                path = request['path']
+                if not isinstance(path, str) or not os.path.isabs(path) or not os.path.isfile(path) or os.path.islink(path):
+                    raise ValueError('invalid-voice')
+                result = await adapter.send_voice(request['conversationId'], path)
                 if not result.success or not result.message_id:
                     raise RuntimeError('provider-send-failed')
                 emit({'id': request_id, 'result': {'id': str(result.message_id),

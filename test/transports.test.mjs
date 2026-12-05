@@ -7,7 +7,7 @@ import { TelegramTransport, DiscordTransport } from '../dist/index.js';
 test('Telegram normalizes text, acknowledges provider IDs, rejects existing webhooks, and stops polling', async () => {
   let receive; let stopped = false; let end;
   const bot = {
-    on: (_event, handler) => { receive = handler; }, catch: () => {}, init: async () => {},
+    on: (event, handler) => { if (event === 'message:text') receive = handler; }, catch: () => {}, init: async () => {},
     api: { getWebhookInfo: async () => ({ url: '' }), sendMessage: async (chat, text) => ({ message_id: 42, chat: { id: chat } }) },
     start: ({ onStart }) => { onStart(); return new Promise(resolve => { end = resolve; }); },
     isRunning: () => !stopped, stop: async () => { stopped = true; end(); },

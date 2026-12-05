@@ -14,12 +14,24 @@ export interface IncomingMessage {
   guildId?: string;
   threadId?: string;
   mediaUrls?: string[];
+  /** A voice note from the sender (at most MAX_VOICE_BYTES). The host writes it out; `text` may be empty. */
+  audio?: VoiceNote;
 }
+/** Audio bytes and their MIME type. */
+export interface VoiceNote { data: Buffer; type: string; seconds?: number; }
+/** A spoken reply: OGG/Opus (`audio/ogg`), MP3 (`audio/mpeg`) or M4A (`audio/mp4`); `text` is what it says. */
+export interface OutgoingVoice extends VoiceNote { text?: string; }
+/** The largest voice note received or sent (6 MB, about three minutes). */
+export const MAX_VOICE_BYTES = 6 * 1024 * 1024;
+export const VOICE_TYPES: readonly string[] = ['audio/ogg', 'audio/mpeg', 'audio/mp4'];
 export interface Delivery { id: string; conversationId: string; acknowledgement?: 'provider' | 'adapter'; }
 export interface ChannelTransport {
   start(receive: (message: IncomingMessage) => Promise<void>, state: (value: ChannelState) => void): Promise<void>;
   stop(): Promise<void>;
   send(conversationId: string, text: string): Promise<Delivery>;
+  /** Optional: whether this transport can send voice notes now. */
+  canSendVoice?(): boolean;
+  sendVoice?(conversationId: string, voice: OutgoingVoice): Promise<Delivery>;
 }
 export interface ChannelHooks {
   receive(message: IncomingMessage): Promise<void>;
@@ -70,6 +82,20 @@ export class ChannelConnector {
     catch (error) {
       this.hooks.onError?.('send', error);
       throw new Error(`${this.id} delivery failed`);
+    }
+  }
+  /** Whether a voice note can be sent on this channel now. */
+  canSendVoice(): boolean {
+    return this.state === 'connected' && typeof this.transport.sendVoice === 'function' && (this.transport.canSendVoice?.() ?? true);
+  }
+  async sendVoice(conversationId: string, voice: OutgoingVoice): Promise<Delivery> {
+    if (this.state !== 'connected') throw new Error(`${this.id} is not connected`);
+    if (!this.canSendVoice()) throw new Error(`${this.id} cannot send voice notes`);
+    if (!conversationId || !Buffer.isBuffer(voice?.data) || !voice.data.length || voice.data.length > MAX_VOICE_BYTES || !VOICE_TYPES.includes(voice.type)) throw new Error('Voice note must be OGG/Opus, MP3 or M4A audio of at most 6 MB, with a destination');
+    try { return await this.transport.sendVoice!(conversationId, voice); }
+    catch (error) {
+      this.hooks.onError?.('send', error);
+      throw new Error(`${this.id} voice delivery failed`);
     }
   }
 }
