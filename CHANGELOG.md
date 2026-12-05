@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.0 — 2026-12-05
+
+- Receive voice notes: Telegram voice and audio messages, and the cached voice file of Python channels, arrive as `message.audio` (at most 6 MB).
+- Send voice notes with `ChannelConnector.sendVoice` (OGG/Opus, MP3 or M4A) and check support with `canSendVoice()`; Telegram sends a native voice message, Python channels use their adapter's own voice send (WhatsApp) and never a fallback notice.
+- The Python worker reports voice support at start, sends voice files from a private temporary folder and removes them after the call.
+- Add tests with fake providers. Live-account voice delivery remains unverified.
+
 ## 0.3.1 — 2026-11-23
 
 - Remove the workspace label, theme toggle and Demo badge from the studio header while preserving host-controlled themes.
