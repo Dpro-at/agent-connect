@@ -1,20 +1,32 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
-import { mkdir, lstat, readFile, writeFile, rm } from 'node:fs/promises';
+import { mkdir, open, realpath, writeFile, rm } from 'node:fs/promises';
+import { constants } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { join, sep } from 'node:path';
 import type { ChannelId, ChannelTransport, ChannelState, IncomingMessage, Delivery, OutgoingVoice } from './index.js';
 import { MAX_VOICE_BYTES } from './index.js';
 
 const VOICE_SUFFIX: Record<string, string> = { 'audio/ogg': '.ogg', 'audio/mpeg': '.mp3', 'audio/mp4': '.m4a' };
-/** The audio of a voice note the worker cached on this computer (a regular file of at most 6 MB). */
-async function cachedVoice(path: unknown, type: unknown): Promise<IncomingMessage['audio']> {
-  if (typeof path !== 'string' || !path) return undefined;
-  const info = await lstat(path).catch(() => null);
-  if (!info?.isFile() || info.size === 0 || info.size > MAX_VOICE_BYTES) return undefined;
-  return { data: await readFile(path), type: typeof type === 'string' && /^audio\/[a-z0-9.+-]{1,40}$/.test(type) ? type : 'audio/ogg' };
+/** The audio of a voice note the worker cached in the channel's own state folder (a regular file of at most 6 MB). */
+async function cachedVoice(path: unknown, type: unknown, stateDirectory: string | undefined): Promise<IncomingMessage['audio']> {
+  if (typeof path !== 'string' || !path || !stateDirectory) return undefined;
+  try {
+    const root = await realpath(stateDirectory), real = await realpath(path);
+    if (!real.startsWith(root + sep)) return undefined;
+    // No links: the file is opened once and checked and read through the same handle.
+    const file = await open(real, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    try {
+      const info = await file.stat();
+      if (!info.isFile() || info.size === 0 || info.size > MAX_VOICE_BYTES) return undefined;
+      const data = Buffer.alloc(info.size); let read = 0;
+      while (read < info.size) { const { bytesRead } = await file.read(data, read, info.size - read, read); if (!bytesRead) break; read += bytesRead; }
+      if (read !== info.size) return undefined;
+      return { data, type: typeof type === 'string' && /^audio\/[a-z0-9.+-]{1,40}$/.test(type) ? type : 'audio/ogg' };
+    } finally { await file.close(); }
+  } catch { return undefined; }
 }
 
 export interface PythonTransportOptions {
@@ -94,7 +106,7 @@ export class PythonTransport implements ChannelTransport {
         } else if (frame.event === 'message') {
           const { audioPath, audioType, ...message } = frame.message ?? {};
           if (message?.channel !== this.channel || !message.id || !message.conversationId || !message.senderId || typeof message.text !== 'string') throw new Error('Invalid message');
-          void cachedVoice(audioPath, audioType).then(audio => receive(audio ? { ...message, audio } : message)).catch(() => state('error')).finally(() => {
+          void cachedVoice(audioPath, audioType, this.stateDirectory).then(audio => receive(audio ? { ...message, audio } : message)).catch(() => state('error')).finally(() => {
             if (!this.stopping && !child.stdin.destroyed) child.stdin.write(JSON.stringify({ method: 'complete', callbackId: frame.callbackId }) + '\n');
           });
         } else if (frame.id) {

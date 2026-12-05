@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmod, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -64,7 +64,9 @@ test('the connector sends voice only when connected, in a voice format and withi
 test('the Python worker hands over a cached voice note and sends a voice file that is removed after', { skip: process.platform === 'win32' }, async () => {
   const dir = await mkdtemp(join(tmpdir(), 'agent-connect-voice-'));
   try {
-    const note = join(dir, 'note.ogg'); await writeFile(note, ogg);
+    await mkdir(join(dir, 'state', 'cache', 'audio'), { recursive: true });
+    const note = join(dir, 'state', 'cache', 'audio', 'note.ogg'); await writeFile(note, ogg);
+    const secret = join(dir, 'secret.ogg'); await writeFile(secret, ogg);
     // A stand-in worker: answers start with voice support, emits one voice message, acknowledges send_voice.
     const fake = join(dir, 'fake-python');
     await writeFile(fake, `#!/usr/bin/env node
@@ -72,16 +74,18 @@ const fs = require('node:fs'); const rl = require('node:readline').createInterfa
 const out = v => process.stdout.write(JSON.stringify(v) + '\\n');
 rl.on('line', line => { const r = JSON.parse(line);
   if (r.method === 'start') { out({ id: r.id, result: { connected: true, voice: true } }); out({ event: 'state', state: 'connected' });
+    out({ event: 'message', callbackId: '0', message: { channel: 'whatsapp', id: 'm0', conversationId: 'c1', senderId: 's1', senderName: 'S', text: 'outside', timestamp: 't', audioPath: ${JSON.stringify(secret)}, audioType: 'audio/ogg' } });
     out({ event: 'message', callbackId: '1', message: { channel: 'whatsapp', id: 'm1', conversationId: 'c1', senderId: 's1', senderName: 'S', text: '', timestamp: 't', audioPath: ${JSON.stringify(note)}, audioType: 'audio/ogg' } }); }
   else if (r.method === 'send_voice') { const ok = fs.readFileSync(r.path).toString() === 'OggS fake opus'; out(ok ? { id: r.id, result: { id: 'v1', conversationId: r.conversationId, acknowledgement: 'adapter' } } : { id: r.id, error: { code: 'bad' } }); }
   else if (r.method === 'stop') { out({ id: r.id, result: { stopped: true } }); process.exit(0); }
 });
 `);
     await chmod(fake, 0o700);
-    let got; const arrived = new Promise(resolve => { got = resolve; });
+    let got; const arrived = new Promise(resolve => { got = resolve; }); const all = [];
     const transport = new PythonTransport('whatsapp', { pythonExecutable: fake, stateDirectory: join(dir, 'state'), timeoutMs: 5000 });
-    await transport.start(async message => got(message), () => {});
+    await transport.start(async message => { all.push(message); if (message.id === 'm1') got(message); }, () => {});
     const message = await arrived;
+    assert.equal(all.find(m => m.id === 'm0').audio, undefined, 'a file outside the channel state folder is never read');
     assert.ok(message.audio.data.equals(ogg)); assert.equal(message.audio.type, 'audio/ogg');
     assert.equal('audioPath' in message, false);
     assert.equal(transport.canSendVoice(), true);
@@ -96,6 +100,7 @@ test('the Python worker finds the voice file of a voice message and only trusts 
   const dir = await mkdtemp(join(tmpdir(), 'agent-connect-voice-py-'));
   try {
     const note = join(dir, 'n.ogg'); await writeFile(note, ogg);
+    const link = join(dir, 'link.ogg'); await symlink(note, link);
     const worker = fileURLToPath(new URL('../runtime/python/worker.py', import.meta.url));
     const script = `
 import importlib.util, sys, types
@@ -103,8 +108,12 @@ spec = importlib.util.spec_from_file_location('worker', ${JSON.stringify(worker)
 class K: value = 'voice'
 class T: value = 'text'
 ev = types.SimpleNamespace(message_type=K(), media_urls=['relative.ogg', ${JSON.stringify(note)}], media_types=['audio/ogg', 'audio/mpeg'])
-assert w.voice_attachment(ev) == (${JSON.stringify(note)}, 'audio/mpeg'), w.voice_attachment(ev)
-assert w.voice_attachment(types.SimpleNamespace(message_type=T(), media_urls=[${JSON.stringify(note)}])) == (None, None)
+import os
+real = os.path.realpath(${JSON.stringify(note)})
+assert w.voice_attachment(ev, [${JSON.stringify(dir)}]) == (real, 'audio/mpeg'), w.voice_attachment(ev, [${JSON.stringify(dir)}])
+assert w.voice_attachment(ev, ['/nonexistent-cache']) == (None, None), 'outside the audio cache'
+assert w.voice_attachment(types.SimpleNamespace(message_type=K(), media_urls=[${JSON.stringify(link)}]), [${JSON.stringify(dir)}]) == (None, None), 'a link is never followed'
+assert w.voice_attachment(types.SimpleNamespace(message_type=T(), media_urls=[${JSON.stringify(note)}]), [${JSON.stringify(dir)}]) == (None, None)
 sys.stderr.write('ok')
 `;
     const run = spawnSync('python3', ['-I', '-c', script], { encoding: 'utf8' });
